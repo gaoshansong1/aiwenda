@@ -1,0 +1,16 @@
+* {
+  box-sizing: border-box;
+}
+
+html,
+body,
+#app {
+  margin: 0;
+  height: 100%;
+}
+
+body {
+  font-family: system-ui, 'Microsoft YaHei', sans-serif;
+  color: #1f2937;
+  background: #f5f6f8;
+}
