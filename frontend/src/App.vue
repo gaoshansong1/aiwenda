@@ -1,65 +1,69 @@
 <template>
+  <!-- 整体左右分栏布局：App.vue 只负责总控布局和协调 3 个独立子组件之间的数据流 -->
   <div class="layout">
-    <!-- 左侧边栏 -->
+    <!-- 左侧边栏：文档库 + 历史会话 -->
     <aside class="sidebar">
       <div class="brand">📚 AI 文档助手</div>
 
-      <!-- 第 2 关：独立的文档库子组件，用 v-model:selectedIds 双向同步选中的文档 -->
+      <!-- 子组件 1：文档库（双向绑定选中文档 ID，并同步完整文档列表） -->
       <div class="panel">
-        <DocumentPanel v-model:selectedIds="selectedDocIds" />
+        <DocumentPanel
+          v-model:selectedIds="selectedDocIds"
+          @docs-loaded="allDocs = $event"
+        />
       </div>
 
-      <!-- 第 3 关再替换成独立会话组件 -->
+      <!-- 子组件 2：历史会话列表（双向绑定当前会话 ID，并通知当前会话对象） -->
       <div class="panel">
-        <div class="panel-title">历史会话</div>
-        <el-empty description="第 3 关：会话列表" :image-size="52" />
+        <SessionList
+          ref="sessionListRef"
+          v-model:currentSessionId="currentSessionId"
+          @select="currentSession = $event"
+        />
       </div>
     </aside>
 
-    <!-- 右侧聊天区 -->
-    <main class="chat">
-      <div class="chat-header">
-        <div class="header-left">
-          <span>新对话</span>
-          <el-tag size="small" type="info">已选 {{ selectedDocIds.length }} 篇参考文档</el-tag>
-        </div>
-        <el-tag v-if="health === null" type="info">正在连接后端…</el-tag>
-        <el-tag v-else-if="!health" type="danger">后端未启动</el-tag>
-        <el-tag v-else-if="!health.ai_configured" type="warning">后端已连接，未配置 API Key</el-tag>
-        <el-tag v-else type="success">AI 已就绪：{{ health.model }}</el-tag>
-      </div>
-
-      <div class="chat-body">
-        <el-result
-          icon="success"
-          title="第 2 关：文档上传与解析已就绪"
-          sub-title="在左侧上传 .txt / .md / .pdf，点文件名可以预览解析出的全文，勾选文档会同步到右上角"
-        >
-          <template #extra>
-            <el-button type="primary" :loading="pinging" @click="pingAI">测试 AI 连通</el-button>
-          </template>
-        </el-result>
-
-        <el-alert v-if="pingReply" :title="pingReply" type="success" :closable="false" show-icon />
-        <el-alert v-if="pingError" :title="pingError" type="error" :closable="false" show-icon />
-      </div>
-    </main>
+    <!-- 子组件 3：右侧流式聊天区 -->
+    <ChatBox
+      :session-id="currentSessionId"
+      :session-title="currentSession?.title || ''"
+      :selected-docs="selectedDocs"
+      :health="health"
+      @session-created="handleSessionCreated"
+      @messages-updated="refreshSessions"
+    />
   </div>
 </template>
 
 <script setup>
-import { ref, onMounted } from 'vue'
+import { ref, computed, onMounted } from 'vue'
 import axios from 'axios'
 import DocumentPanel from './components/DocumentPanel.vue'
+import SessionList from './components/SessionList.vue'
+import ChatBox from './components/ChatBox.vue'
 
+// 后端与大模型健康状态
 const health = ref(null)
-const pinging = ref(false)
-const pingReply = ref('')
-const pingError = ref('')
 
-// 父组件保存“当前勾选了哪些文档”，传给左侧 DocumentPanel，第 4 关也会传给右侧聊天区
+// 全部已上传文档列表（由 DocumentPanel 同步上来）
+const allDocs = ref([])
+
+// 当前勾选的参考文档 ID 列表
 const selectedDocIds = ref([])
 
+// 根据已选 ID 计算出完整的参考文档对象列表，传给 ChatBox 展示文件名和发请求
+const selectedDocs = computed(() =>
+  allDocs.value.filter((d) => selectedDocIds.value.includes(d.id))
+)
+
+// 左侧 SessionList 子组件引用
+const sessionListRef = ref(null)
+
+// 当前选中的会话 ID 与会话对象
+const currentSessionId = ref(null)
+const currentSession = ref(null)
+
+// 检查后端与 API Key 配置状态
 async function loadHealth() {
   try {
     const res = await axios.get('/api/health')
@@ -69,29 +73,30 @@ async function loadHealth() {
   }
 }
 
-async function pingAI() {
-  pinging.value = true
-  pingReply.value = ''
-  pingError.value = ''
-  try {
-    const res = await axios.get('/api/ai/ping')
-    pingReply.value = `AI 回复：${res.data.reply}`
-  } catch (err) {
-    pingError.value = err.response?.data?.detail || '请求失败，请检查后端是否启动'
-  } finally {
-    pinging.value = false
-  }
+// 当 ChatBox 自动帮用户新建会话时，同步更新父组件状态并刷新左侧列表
+function handleSessionCreated(session) {
+  currentSessionId.value = session.id
+  currentSession.value = session
+  sessionListRef.value?.loadSessions()
 }
 
+// 聊天结束后刷新左侧会话列表（同步自动生成的新标题与消息条数）
+function refreshSessions() {
+  sessionListRef.value?.loadSessions()
+}
+
+// 页面首次挂载完成后检查一次后端连接状态
 onMounted(loadHealth)
 </script>
 
 <style scoped>
+/* 整体页面铺满视口高度，采用左右弹性布局 */
 .layout {
   display: flex;
   height: 100vh;
 }
 
+/* 左侧边栏固定宽度，内部上下排列 */
 .sidebar {
   width: 300px;
   background: #ffffff;
@@ -102,11 +107,13 @@ onMounted(loadHealth)
   gap: 14px;
 }
 
+/* 左上角应用标题 */
 .brand {
   font-size: 18px;
   font-weight: 700;
 }
 
+/* 左侧上下两个卡片面板（各占一半高度，支持内部滚动） */
 .panel {
   flex: 1;
   min-height: 0;
@@ -115,46 +122,5 @@ onMounted(loadHealth)
   padding: 12px;
   display: flex;
   flex-direction: column;
-}
-
-.panel-title {
-  font-size: 13px;
-  font-weight: 600;
-  color: #374151;
-  margin-bottom: 8px;
-}
-
-.chat {
-  flex: 1;
-  display: flex;
-  flex-direction: column;
-}
-
-.chat-header {
-  height: 56px;
-  padding: 0 20px;
-  background: #ffffff;
-  border-bottom: 1px solid #e5e7eb;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  font-weight: 600;
-}
-
-.header-left {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-}
-
-.chat-body {
-  flex: 1;
-  padding: 24px;
-  display: flex;
-  flex-direction: column;
-  gap: 12px;
-  max-width: 760px;
-  width: 100%;
-  margin: 0 auto;
 }
 </style>
